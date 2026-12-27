@@ -7,9 +7,10 @@ waypoint following, and robot maneuvers.
 from unittest.mock import Mock, patch
 
 import pytest
+from geometry_msgs.msg import PoseStamped
 from nav2_simple_commander.robot_navigator import TaskResult
 
-from nav2_mcp_server.exceptions import NavigationError
+from nav2_mcp_server.exceptions import NavigationError, NavigationErrorCode
 from nav2_mcp_server.navigation import NavigationManager
 from nav2_mcp_server.utils import MCPContextManager
 
@@ -1443,6 +1444,66 @@ class TestApproachTarget:
         mock_navigator.spin.assert_called_once()
         mock_navigator.driveOnHeading.assert_called_once()
 
+    @patch('nav2_mcp_server.navigation.BasicNavigator')
+    def test_rejected_drive_does_not_reuse_spin_success(
+        self, mock_navigator_class: Mock
+    ) -> None:
+        """An accepted spin leaves a successful result even if drive is rejected."""
+        navigator = mock_navigator_class.return_value
+        navigator.spin.return_value = True
+        navigator.driveOnHeading.return_value = False
+        navigator.isTaskComplete.return_value = True
+        navigator.getResult.return_value = TaskResult.SUCCEEDED
+
+        with pytest.raises(NavigationError, match='rejected') as exc:
+            NavigationManager().approach_target(
+                1.0, 1.0, 0.5, 0.2, MCPContextManager()
+            )
+
+        assert exc.value.details['action'] == '/drive_on_heading'
+        assert exc.value.details['goal_accepted'] is False
+        navigator.spin.assert_called_once()
+        navigator.driveOnHeading.assert_called_once()
+        navigator.isTaskComplete.assert_called_once()
+        navigator.getResult.assert_called_once()
+
+
+class TestRejectedGoals:
+    """A rejected goal has no new progress or result to read."""
+
+    @pytest.mark.parametrize('method, args, command, action', [
+        ('navigate_to_pose', (1.0, 2.0, 0.0), 'goToPose', '/navigate_to_pose'),
+        ('follow_waypoints', ('[[1, 2]]',), 'followWaypoints', '/follow_waypoints'),
+        ('approach_target', (1.0, 1.0, 0.5, 0.2), 'spin', '/spin'),
+        ('backup_robot', (0.5, 0.2), 'backup', '/backup'),
+        ('dock_robot', (PoseStamped(),), 'dockRobotByPose', '/dock_robot'),
+        ('dock_robot', (None, 'dock_1'), 'dockRobotByID', '/dock_robot'),
+        ('undock_robot', (), 'undockRobot', '/undock_robot'),
+    ])
+    @patch('nav2_mcp_server.navigation.BasicNavigator')
+    def test_rejected_goal_stops_before_polling(
+        self, mock_navigator_class: Mock, method: str, args: tuple,
+        command: str, action: str
+    ) -> None:
+        navigator = mock_navigator_class.return_value
+        getattr(navigator, command).return_value = False
+        navigator.isTaskComplete.return_value = True
+        navigator.getResult.return_value = TaskResult.SUCCEEDED
+        manager = NavigationManager()
+
+        with patch.object(manager, 'create_pose_stamped'):
+            with pytest.raises(NavigationError, match='rejected') as exc:
+                getattr(manager, method)(*args, context_manager=MCPContextManager())
+
+        assert exc.value.error_code == NavigationErrorCode.NAVIGATION_FAILED
+        assert exc.value.details['action'] == action
+        assert exc.value.details['goal_accepted'] is False
+        getattr(navigator, command).assert_called_once()
+        navigator.isTaskComplete.assert_not_called()
+        navigator.getFeedback.assert_not_called()
+        navigator.getResult.assert_not_called()
+        navigator.driveOnHeading.assert_not_called()
+
 
 class TestEnsureActionServer:
     """Tests for the _ensure_action_server fail-fast pre-flight check."""
@@ -1478,7 +1539,6 @@ class TestEnsureActionServer:
         with NAV2_NOT_ACTIVE so the caller surfaces an actionable
         failure instead of hanging.
         """
-        from nav2_mcp_server.exceptions import NavigationErrorCode
         mock_navigator = Mock()
         mock_navigator_class.return_value = mock_navigator
 
