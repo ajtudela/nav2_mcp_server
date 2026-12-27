@@ -185,7 +185,8 @@ class NavigationManager:
         self._ensure_action_server(
             self.navigator.nav_to_pose_client, '/navigate_to_pose'
         )
-        self.navigator.goToPose(goal_pose)
+        accepted = self.navigator.goToPose(goal_pose)
+        self._ensure_goal_accepted(accepted, '/navigate_to_pose')
         self._monitor_navigation_progress(context_manager, 'pose navigation')
 
         result = self.navigator.getResult()
@@ -228,7 +229,8 @@ class NavigationManager:
         self._ensure_action_server(
             self.navigator.follow_waypoints_client, '/follow_waypoints'
         )
-        self.navigator.followWaypoints(poses)
+        accepted = self.navigator.followWaypoints(poses)
+        self._ensure_goal_accepted(accepted, '/follow_waypoints')
         self._monitor_waypoint_progress(context_manager)
 
         result = self.navigator.getResult()
@@ -267,7 +269,8 @@ class NavigationManager:
             f'Starting spin operation: {angle:.2f} radians')
 
         self._ensure_action_server(self.navigator.spin_client, '/spin')
-        self.navigator.spin(angle)
+        accepted = self.navigator.spin(angle)
+        self._ensure_goal_accepted(accepted, '/spin')
         self._monitor_navigation_progress(context_manager, 'spin operation')
 
         result = self.navigator.getResult()
@@ -324,7 +327,8 @@ class NavigationManager:
         )
 
         self._ensure_action_server(self.navigator.backup_client, '/backup')
-        self.navigator.backup(distance, speed)
+        accepted = self.navigator.backup(distance, speed)
+        self._ensure_goal_accepted(accepted, '/backup')
         self._monitor_navigation_progress(context_manager, 'backup operation')
 
         result = self.navigator.getResult()
@@ -386,7 +390,8 @@ class NavigationManager:
         self._ensure_action_server(
             self.navigator.drive_on_heading_client, '/drive_on_heading'
         )
-        self.navigator.driveOnHeading(distance, speed, time_allowance)
+        accepted = self.navigator.driveOnHeading(distance, speed, time_allowance)
+        self._ensure_goal_accepted(accepted, '/drive_on_heading')
         self._monitor_navigation_progress(
             context_manager, 'drive on heading operation'
         )
@@ -723,7 +728,9 @@ class NavigationManager:
             self._ensure_action_server(
                 self.navigator.docking_client, '/dock_robot'
             )
-            self.navigator.dockRobotByPose(dock_pose, dock_type, nav_to_dock)
+            accepted = self.navigator.dockRobotByPose(
+                dock_pose, dock_type, nav_to_dock
+            )
             dock_description = (
                 f'pose ({dock_pose.pose.position.x:.2f},\n'
                 f'      {dock_pose.pose.position.y:.2f})'
@@ -739,9 +746,10 @@ class NavigationManager:
             self._ensure_action_server(
                 self.navigator.docking_client, '/dock_robot'
             )
-            self.navigator.dockRobotByID(dock_id, nav_to_dock)
+            accepted = self.navigator.dockRobotByID(dock_id, nav_to_dock)
             dock_description = f'dock ID: {dock_id}'
 
+        self._ensure_goal_accepted(accepted, '/dock_robot')
         self._monitor_navigation_progress(context_manager, 'dock operation')
 
         result = self.navigator.getResult()
@@ -781,7 +789,8 @@ class NavigationManager:
         self._ensure_action_server(
             self.navigator.undocking_client, '/undock_robot'
         )
-        self.navigator.undockRobot(dock_type)
+        accepted = self.navigator.undockRobot(dock_type)
+        self._ensure_goal_accepted(accepted, '/undock_robot')
         self._monitor_navigation_progress(context_manager, 'undock operation')
 
         result = self.navigator.getResult()
@@ -823,6 +832,15 @@ class NavigationManager:
                 f'{timeout}s — is nav2 fully launched and lifecycle-active?',
                 NavigationErrorCode.NAV2_NOT_ACTIVE,
                 {'action': action_name, 'wait_timeout_sec': timeout},
+            )
+
+    @staticmethod
+    def _ensure_goal_accepted(accepted: bool, action_name: str) -> None:
+        """A rejected goal can leave BasicNavigator's previous result intact."""
+        if not accepted:
+            raise NavigationError(
+                f'Goal rejected by {action_name}',
+                details={'action': action_name, 'goal_accepted': False},
             )
 
     def _monitor_navigation_progress(
